@@ -32,10 +32,10 @@ Install dependencies:
 npm install
 ```
 
-Copy the environment template:
+Copy the environment template in PowerShell:
 
 ```bash
-cp server/.env.example server/.env
+Copy-Item server/.env.example server/.env
 ```
 
 Replace every placeholder in `server/.env`, especially `MONGODB_URI` and `JWT_ACCESS_SECRET`. Use a long random value for the JWT secret and never commit `.env`.
@@ -49,6 +49,13 @@ Replace every placeholder in `server/.env`, especially `MONGODB_URI` and `JWT_AC
 5. Replace `<username>`, `<password>`, `<cluster>`, and `<database>` in `MONGODB_URI`.
 
 Keep cluster, database-user, and JWT credentials private.
+
+## Starting the backend
+
+The server validates its environment, connects to MongoDB, and only then
+starts listening on the configured port. Missing or invalid configuration or
+a failed database connection prevents startup. The initial health endpoint is
+`GET http://localhost:5000/api/v1/health`.
 
 ## Available scripts
 
