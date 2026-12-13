@@ -5,6 +5,12 @@ const helmet = require("helmet");
 const mongoose = require("mongoose");
 const env = require("./config/env");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
+const authRoutes = require("./routes/authRoutes");
+const userRoutes = require("./routes/userRoutes");
+const incidentRoutes = require("./routes/incidentRoutes");
+const changeRoutes = require("./routes/changeRoutes");
+const auditRoutes = require("./routes/auditRoutes");
+const dashboardRoutes = require("./routes/dashboardRoutes");
 
 function createApp() {
   const app = express();
@@ -39,6 +45,13 @@ function createApp() {
       status: connected ? "connected" : "disconnected",
     });
   });
+
+  app.use("/api/v1/auth", authRoutes);
+  app.use("/api/v1/users", userRoutes);
+  app.use("/api/v1/incidents", incidentRoutes);
+  app.use("/api/v1/changes", changeRoutes);
+  app.use("/api/v1/audit-logs", auditRoutes);
+  app.use("/api/v1/dashboard", dashboardRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

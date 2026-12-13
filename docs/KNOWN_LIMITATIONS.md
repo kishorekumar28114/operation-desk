@@ -1,9 +1,11 @@
 # Known Limitations
 
-- Remaining backend modules are pending later Stage 2 milestones.
+- The Stage 2 backend implementation and automated API workflows are complete.
 - Frontend implementation is not started.
 - MongoDB Atlas credentials have not been supplied.
-- The Stage 2 Milestone 1 automated tests pass; tests for later backend features are pending.
-- Postman collection is pending.
-- Deployment is outside the current scope.
-- `npm install` reported 19 moderate dependency findings during Stage 2 Milestone 1. A full `npm audit` has not been completed in this checkout, and no dependency remediation has been applied.
+- Integration tests use a local MongoDB replica set; live Atlas connectivity remains unverified.
+- The Postman collection/environment are prepared, but manual Postman testing remains for Stage 3.
+- Production deployment and end-to-end frontend integration are outside this backend stage.
+- Rate limiting uses process-local memory and is not shared across multiple server instances.
+- Password recovery, email verification, refresh-token rotation, and account deactivation are not implemented.
+- `npm audit` reports 22 development/test dependency findings (19 moderate, 3 critical); `npm audit --omit=dev` reports 0 vulnerabilities. No dependency remediation has been applied.

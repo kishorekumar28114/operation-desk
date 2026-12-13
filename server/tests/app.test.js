@@ -1,9 +1,11 @@
 process.env.NODE_ENV = "test";
 process.env.MONGODB_URI = "mongodb://localhost:27017/operation_desk_test";
+process.env.JWT_ACCESS_SECRET = "test-only-secret-that-is-long-enough-to-satisfy-validation";
 process.env.CLIENT_URL = "http://localhost:5173";
 
 jest.mock("mongoose", () => ({
-  ConnectionStates: { connected: 1 },
+  ...jest.requireActual("mongoose"),
+  ConnectionStates: { ...jest.requireActual("mongoose").ConnectionStates, connected: 1 },
   connection: { readyState: 0 },
 }));
 

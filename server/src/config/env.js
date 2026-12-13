@@ -13,6 +13,10 @@ const envSchema = z.object({
     .refine((value) => /^mongodb(\+srv)?:\/\//i.test(value), {
       message: "MONGODB_URI must use the mongodb:// or mongodb+srv:// protocol",
     }),
+  JWT_ACCESS_SECRET: z
+    .string()
+    .min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
+  JWT_ACCESS_EXPIRES_IN: z.string().min(1).default("1h"),
   CLIENT_URL: z.string().url().default("http://localhost:5173"),
 });
 
@@ -29,5 +33,7 @@ module.exports = {
   nodeEnv: parsedEnv.data.NODE_ENV,
   port: parsedEnv.data.PORT,
   mongoUri: parsedEnv.data.MONGODB_URI,
+  jwtAccessSecret: parsedEnv.data.JWT_ACCESS_SECRET,
+  jwtAccessExpiresIn: parsedEnv.data.JWT_ACCESS_EXPIRES_IN,
   clientUrl: parsedEnv.data.CLIENT_URL,
 };

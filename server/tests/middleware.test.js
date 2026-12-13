@@ -17,6 +17,27 @@ function createTestApp() {
     validate(z.object({ name: z.string().min(2) })),
     (req, res) => res.status(200).json({ data: req.validated.body }),
   );
+  app.get(
+    "/validated-query",
+    validate(z.object({ page: z.coerce.number().int().positive() }), "query"),
+    (req, res) => res.status(200).json({ data: req.validated.query }),
+  );
+  app.get(
+    "/validated-params/:id",
+    validate(z.object({ id: z.string().uuid() }), "params"),
+    (req, res) => res.status(200).json({ data: req.validated.params }),
+  );
+  app.get(
+    "/validated-defaults",
+    validate(
+      z.object({
+        page: z.coerce.number().int().positive().default(1),
+        sort: z.string().default("createdAt"),
+      }),
+      "query",
+    ),
+    (req, res) => res.status(200).json({ data: req.validated.query }),
+  );
   app.get("/known-error", (req, res, next) => {
     next(new AppError("Resource not found", 404, "RESOURCE_NOT_FOUND"));
   });
@@ -51,6 +72,38 @@ describe("request validation and error middleware", () => {
       },
     });
     expect(JSON.stringify(response.body)).not.toContain('"x"');
+  });
+
+  test("validates query parameters and rejects invalid values", async () => {
+    const response = await request(app).get("/validated-query?page=zero");
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    expect(response.body.error.details).toEqual([{ field: "page", message: "Invalid value" }]);
+  });
+
+  test("validates route parameters and rejects invalid values", async () => {
+    const response = await request(app).get("/validated-params/not-a-uuid");
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    expect(response.body.error.details).toEqual([{ field: "id", message: "Invalid value" }]);
+  });
+
+  test("passes Zod transformations and defaults to the route", async () => {
+    const transformed = await request(app).get("/validated-query?page=3");
+    const defaults = await request(app).get("/validated-defaults");
+
+    expect(transformed.status).toBe(200);
+    expect(transformed.body.data.page).toBe(3);
+    expect(defaults.status).toBe(200);
+    expect(defaults.body.data).toEqual({ page: 1, sort: "createdAt" });
+  });
+
+  test("rejects unsupported validation sources immediately", () => {
+    expect(() => validate(z.object({}), "headers")).toThrow(
+      "Unsupported validation source: headers",
+    );
   });
 
   test("returns a consistent not-found response for unknown routes", async () => {
@@ -96,5 +149,21 @@ describe("request validation and error middleware", () => {
     });
     expect(JSON.stringify(response.body)).not.toContain("sensitive internal details");
     expect(JSON.stringify(response.body)).not.toContain("stack");
+  });
+
+  test("does not log unexpected error objects in production", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await request(app).get("/unexpected-error");
+
+      expect(response.status).toBe(500);
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      process.env.NODE_ENV = previousNodeEnv;
+    }
   });
 });

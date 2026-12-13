@@ -8,6 +8,7 @@ server/.env.*
 
 coverage/
 .nyc_output/
+server/.cache/
 dist/
 build/
 

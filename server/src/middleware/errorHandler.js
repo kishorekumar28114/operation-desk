@@ -27,7 +27,7 @@ function errorHandler(error, req, res, next) {
     response.error.details = error.details;
   }
 
-  if (!isOperational) {
+  if (!isOperational && process.env.NODE_ENV !== "production") {
     console.error("Unhandled request error:", error);
   }
 

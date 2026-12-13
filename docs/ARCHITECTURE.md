@@ -10,6 +10,7 @@
 - `server/src/config/database.js` connects Mongoose and allows connection errors to propagate to startup.
 - `server/src/middleware/validate.js` validates request sections with Zod and stores parsed data in `req.validated`.
 - `server/src/middleware/errorHandler.js` formats not-found and request errors consistently, returning generic responses for unexpected failures.
+- `server/src/middleware/authenticate.js` validates Bearer JWTs and reloads the current user from MongoDB; `authorizeRoles.js` enforces role permissions.
 - `server/src/utils/AppError.js` represents expected operational HTTP errors.
 - Routes define endpoints and attach middleware.
 - Middleware handles authentication, authorization, validation, and errors.
@@ -28,6 +29,7 @@
 - `server/src/services/` - domain and workflow logic.
 - `server/src/utils/` - shared helpers and errors.
 - `server/tests/` - Jest and Supertest coverage.
+- `postman/` - importable API collection and local environment template.
 
 ## Initial middleware
 
@@ -38,3 +40,10 @@ JSON parsing limited to 1 MB, and a rate limit of 100 API requests per IP per
 Request validation and error handlers are mounted after route definitions.
 Validation errors return safe field paths without submitted values; unexpected
 errors return a generic internal-server response without stack traces.
+
+Authentication/user routes delegate HTTP handling to controllers and business
+operations to services. Registration and role/initial-admin changes write their
+audit events in MongoDB transactions.
+
+Incident and change lifecycle writes are also paired transactionally with
+audit records. Dashboard statistics use MongoDB aggregation pipelines.

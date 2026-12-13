@@ -19,7 +19,7 @@ Frontend work is intentionally outside the current scope.
 
 ## Prerequisites
 
-- Node.js 20 or later
+- Node.js 20.19 or later
 - npm
 - MongoDB Atlas account or another MongoDB deployment
 - Git
@@ -38,7 +38,7 @@ Copy the environment template in PowerShell:
 Copy-Item server/.env.example server/.env
 ```
 
-Replace every placeholder in `server/.env`, especially `MONGODB_URI` and `JWT_ACCESS_SECRET`. Use a long random value for the JWT secret and never commit `.env`.
+Replace every placeholder in `server/.env`, especially `MONGODB_URI` and `JWT_ACCESS_SECRET`. The JWT secret must be a long random value of at least 32 characters. Never commit `.env`.
 
 ## MongoDB Atlas
 
@@ -57,6 +57,14 @@ starts listening on the configured port. Missing or invalid configuration or
 a failed database connection prevents startup. The initial health endpoint is
 `GET http://localhost:5000/api/v1/health`.
 
+Authentication routes are available at `/api/v1/auth/register`,
+`/api/v1/auth/login`, and `/api/v1/auth/me`. Public registration always creates
+a Developer account; privileged roles are provisioned through the documented
+Admin workflow. To create the initial Admin, register a regular account and run
+`node scripts/promoteAdmin.js admin@example.com` once using that account's
+email; the command uses the configured MongoDB URI and refuses subsequent
+initial promotions.
+
 ## Available scripts
 
 - `npm start` - start the server
@@ -67,3 +75,11 @@ a failed database connection prevents startup. The initial health endpoint is
 ## Documentation
 
 Detailed project documentation is maintained in `docs/`.
+
+## Postman
+
+Import `postman/Operation_Desk.postman_collection.json` and
+`postman/Operation_Desk.postman_environment.json`. Register and log in to
+populate the token, create the initial Admin through the CLI, then populate
+role-specific tokens/IDs in the environment for the corresponding workflows.
+The collection has been prepared but manual Postman execution is pending Stage 3.

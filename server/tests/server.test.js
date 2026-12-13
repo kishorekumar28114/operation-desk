@@ -1,5 +1,6 @@
 process.env.NODE_ENV = "test";
 process.env.MONGODB_URI = "mongodb://localhost:27017/operation_desk_test";
+process.env.JWT_ACCESS_SECRET = "test-only-secret-that-is-long-enough-to-satisfy-validation";
 
 jest.mock("../src/config/database", () => jest.fn());
 
