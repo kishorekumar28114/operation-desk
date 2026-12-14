@@ -5,6 +5,9 @@ node_modules/
 server/.env
 server/.env.*
 !server/.env.example
+client/.env
+client/.env.*
+!client/.env.example
 !client/.env.example
 
 coverage/
