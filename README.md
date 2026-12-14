@@ -113,6 +113,7 @@ Operation_Desk/
 │   ├── .env.example                # Frontend environment variable template
 │   ├── package.json
 │   ├── tailwind.config.js
+│   ├── vercel.json                 # SPA rewrite rules for React Router deep links
 │   └── vite.config.js
 ├── docs/                           # Architecture, API, DB, authorization, testing, and AI usage docs
 ├── postman/                        # Postman v2.1 collection and local environment template
@@ -302,30 +303,43 @@ npm run build --prefix client
 
 ## 11. Screenshots
 
-Screenshot references are organized under `screenshots/` using the following structure (place or rename captured screenshots to match these filenames):
+Actual captured application screenshots and architecture diagrams in `screenshots/`:
 
 ```text
 screenshots/
-├── 01-login.png
-├── 02-admin-dashboard.png
-├── 03-incident-management.png
-├── 04-incident-details.png
-├── 05-change-management.png
-├── 06-change-review.png
-├── 07-user-management.png
-└── 08-audit-logs.png
+├── Lobby.png
+├── Dashboard.png
+├── Incident_management.png
+├── Change_Request.png
+├── User_Promotion.png
+├── Audit_log.png
+├── Code0_serverWorkflow.png
+├── Code0_ClientWorkflow.png
+├── code0_Modelsfunction.png
+├── Code0_Graph.png
+└── Code0_gitTree.png
 ```
+
+### Application Screens
 
 | Screen | Preview |
 |---|---|
-| Login | ![Login](screenshots/01-login.png) |
-| Admin Dashboard | ![Admin Dashboard](screenshots/02-admin-dashboard.png) |
-| Incident Management | ![Incident Management](screenshots/03-incident-management.png) |
-| Incident Details | ![Incident Details](screenshots/04-incident-details.png) |
-| Change Management | ![Change Management](screenshots/05-change-management.png) |
-| Change Review | ![Change Review](screenshots/06-change-review.png) |
-| User Management | ![User Management](screenshots/07-user-management.png) |
-| Audit Logs | ![Audit Logs](screenshots/08-audit-logs.png) |
+| Login / Lobby | ![Login / Lobby](screenshots/Lobby.png) |
+| Dashboard | ![Dashboard](screenshots/Dashboard.png) |
+| Incident Management | ![Incident Management](screenshots/Incident_management.png) |
+| Change Management | ![Change Management](screenshots/Change_Request.png) |
+| User Management & Promotion | ![User Management & Promotion](screenshots/User_Promotion.png) |
+| Audit Logs | ![Audit Logs](screenshots/Audit_log.png) |
+
+### Architecture & Workflow Diagrams
+
+| Diagram | Preview |
+|---|---|
+| Server Workflow | ![Server Workflow](screenshots/Code0_serverWorkflow.png) |
+| Client Workflow | ![Client Workflow](screenshots/Code0_ClientWorkflow.png) |
+| Models & Functions | ![Models and Functions](screenshots/code0_Modelsfunction.png) |
+| Project Graph | ![Project Graph](screenshots/Code0_Graph.png) |
+| Git Commit Tree | ![Git Tree](screenshots/Code0_gitTree.png) |
 
 ---
 
@@ -338,3 +352,77 @@ screenshots/
 - **Frontend bundle size advisory:** `vite build` produces a single JavaScript chunk (~881.59 kB) due to Recharts and Lucide bundling without route-level `React.lazy` splitting.
 - **Audit immutability scope:** Append-only audit protections are enforced at the Express route and Mongoose middleware levels; direct database-admin access outside the application can still modify collections.
 - **Development dependency advisories:** `npm audit` and `npm audit --prefix client` report advisories inside development/test packages (`jest`, `nodemon`, `mongodb-memory-server`, `vitest`), while `npm audit --omit=dev` and `npm audit --prefix client --omit=dev` report `0` production vulnerabilities.
+
+---
+
+## 13. Production Deployment (Vercel + Render + MongoDB Atlas)
+
+This section describes manual production deployment using **MongoDB Atlas** (database), **Render** (Express API), and **Vercel** (React/Vite SPA).
+
+> **Environment Variables vs. Local `.env` Files:**  
+> Never commit `server/.env` or `client/.env` to Git. Locally, `server/src/config/env.js` loads `server/.env` via `dotenv`, and Vite reads `client/.env`. In production, configure all variables directly in the **Render** and **Vercel** dashboards—never bake secrets into source code or `client/` variables (`VITE_*` variables are embedded in the public browser bundle).
+
+### A. MongoDB Atlas Setup
+1. Sign in to MongoDB Atlas and create (or select) a cluster for production (Atlas clusters run as replica sets, which OpsDesk requires for Mongoose transactions).
+2. Under **Database Access**, create a dedicated database user with a strong generated password and least-privilege role (**Read and write to any database** or scoped to your production database). Do not reuse personal or local dev credentials.
+3. Under **Network Access**, allow connections from Render:
+   - Either add Render's static outbound IP addresses (available on paid Render plans), or add `0.0.0.0/0` if using a Render plan with dynamic outbound IPs, relying on strong SCRAM credentials and TLS.
+4. Click **Connect → Drivers (Node.js)** and copy the `mongodb+srv://` connection string, substituting your database user, URL-encoded password, and production database name (e.g., `operation_desk_prod`):
+   ```text
+   mongodb+srv://<db-user>:<url-encoded-password>@<cluster-host>/<database>?retryWrites=true&w=majority&appName=OperationDesk
+   ```
+
+### B. Render Backend Setup
+> **Important Repository Structure Note:** Backend dependencies and the `start` script live in the **root** [package.json](package.json) (`"start": "node server/src/server.js"`), **not** inside `server/package.json`. Keep Render's **Root Directory** empty (repository root `.`) rather than `server`; setting `server` as the Root Directory will fail during `npm install` / `npm start`.
+
+1. In Render, select **New + → Web Service** and connect your GitHub repository.
+2. Configure service settings:
+   - **Root Directory:** *(leave blank / repository root `.`)*
+   - **Runtime:** `Node` (Node.js `>=20.19.0`, matching `engines.node` in [package.json](package.json))
+   - **Build Command:** `npm install --omit=dev` (or `npm install`)
+   - **Start Command:** `npm start` (runs `node server/src/server.js`)
+   - **Health Check Path:** `/api/v1/health/db` (returns `200` `{"status":"connected"}` when MongoDB is connected, or `/api/v1/health` for basic liveness)
+3. Verify `PORT` handling: [server/src/config/env.js](server/src/config/env.js) reads `process.env.PORT` (defaulting to `5000`), and [server/src/server.js](server/src/server.js) binds `app.listen(env.port)`, so Express automatically listens on Render's injected `PORT`.
+4. Add Environment Variables in Render (exact names from [server/.env.example](server/.env.example) and [env.js](server/src/config/env.js)):
+   - `NODE_ENV` = `production`
+   - `MONGODB_URI` = `<your-atlas-production-connection-string>`
+   - `JWT_ACCESS_SECRET` = `<random-secret-at-least-32-characters>` (generate fresh for production; never reuse local secrets)
+   - `JWT_ACCESS_EXPIRES_IN` = `1h`
+   - `CLIENT_URL` = `http://localhost:5173` temporarily until Vercel gives you the live frontend URL (then update it to your exact `https://<your-app>.vercel.app` URL with **no trailing slash**, because [app.js](server/src/app.js) checks `origin === env.clientUrl`).
+5. **Render Free Plan Considerations (if applicable):** Free-tier web services spin down after inactivity, causing a cold-start delay (typically 30–60 seconds) on the first request, and do not provide fixed outbound IPs for Atlas allowlisting. Also note `express-rate-limit` counters reset on service restarts.
+
+### C. Vercel Frontend Setup
+1. In Vercel, click **Add New… → Project** and import your GitHub repository.
+2. Configure build settings:
+   - **Root Directory:** `client`
+   - **Framework Preset:** `Vite`
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+3. Add Environment Variable in Vercel (from [client/.env.example](client/.env.example) and [client/src/api/client.js](client/src/api/client.js)):
+   - `VITE_API_BASE_URL` = `https://<your-render-service>.onrender.com/api/v1` *(must include `/api/v1` and have no trailing slash)*.
+4. **SPA Deep-Link Routing:** The frontend uses `BrowserRouter` ([client/src/main.jsx](client/src/main.jsx)). [client/vercel.json](client/vercel.json) is included so routes such as `/incidents`, `/changes/:changeId`, `/users`, and `/audit-logs` rewrite to `/index.html` instead of returning a `404` on page refresh.
+
+### D. Recommended Deployment Order
+1. **Configure MongoDB Atlas** (cluster, production database user, network access, copy connection string).
+2. **Deploy the Backend on Render** with `NODE_ENV=production`, `MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_EXPIRES_IN`, and a temporary `CLIENT_URL`.
+3. **Verify Backend Health** by opening `https://<your-render-service>.onrender.com/api/v1/health` (`{"status":"ok"}`) and `/api/v1/health/db` (`{"status":"connected"}`).
+4. **Configure Frontend Environment Variable** (`VITE_API_BASE_URL`) in Vercel pointing to `https://<your-render-service>.onrender.com/api/v1`.
+5. **Deploy the Frontend on Vercel** (`client` root directory, Vite preset).
+6. **Update Backend CORS Origin** on Render by setting `CLIENT_URL` to your exact Vercel production URL (`https://<your-app>.vercel.app`, without a trailing slash).
+7. **Redeploy / Restart the Render Service** so the updated `CLIENT_URL` takes effect.
+8. **Verify the Complete Application** end-to-end (including promoting your initial production Admin via `node scripts/promoteAdmin.js <email>` pointed at the production database URI locally in a temporary shell session, or registering and promoting before opening access).
+
+### E. Verifying Production Login & Main Workflows
+1. Open your Vercel URL and confirm the login page loads; inspect DevTools **Network** to confirm API requests target `https://<your-render-service>.onrender.com/api/v1/...`.
+2. Register an account, promote the initial Admin (using `scripts/promoteAdmin.js` once against the production `MONGODB_URI`), and create/promote Manager and Developer accounts via `/users`.
+3. Verify login, browser refresh (`F5` session restoration via `/auth/me`), dashboard KPIs & charts (`/`), incident creation/assignment/resolution/comments (`/incidents`), change submission/review/rejection (`/changes`), user role updates (`/users`), and Admin-only audit logs (`/audit-logs`).
+4. Test direct deep links (e.g., refresh `/incidents` and `/audit-logs`) to confirm `client/vercel.json` SPA rewrites work cleanly.
+
+### F. Troubleshooting
+
+| Issue | Likely Cause | Resolution |
+|---|---|---|
+| **CORS blocked in browser** | `CLIENT_URL` on Render does not exactly match the Vercel origin (e.g., extra trailing `/` or `http` vs `https`) | Set `CLIENT_URL` to the exact `https://<app>.vercel.app` origin without a trailing slash and restart/redeploy Render. |
+| **Database connection fails on Render** | Wrong Atlas credentials, unencoded special characters in password, or Atlas Network Access blocking Render | URL-encode password characters, verify the DB user role, and update Atlas Network Access (`0.0.0.0/0` for dynamic Render IPs). |
+| **Frontend requests hit Vercel domain (`/api/v1/...` 404)** | `VITE_API_BASE_URL` missing, missing `/api/v1` suffix, or added after build | Set `VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1` in Vercel and trigger a **Redeploy** (Vite bakes `VITE_*` at build time). |
+| **404 on page refresh (`/incidents`, `/users`)** | Missing SPA rewrite rules on Vercel | Ensure [client/vercel.json](client/vercel.json) is committed and Vercel Root Directory is `client`. |
