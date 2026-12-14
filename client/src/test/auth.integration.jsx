@@ -9,17 +9,21 @@ import { TOKEN_KEY } from "../api/client.js";
 import { registerAccount } from "../api/auth.js";
 import { fetchDashboardSummary } from "../api/dashboard.js";
 import { fetchIncidentComments, fetchIncidents } from "../api/incidents.js";
+import { createChange, fetchChangeHistory, fetchChanges, reviewChange } from "../api/changes.js";
 
 const require = createRequire(import.meta.url);
 let app;
 let server;
+let createApp;
 let User;
 let Incident;
 let ChangeRequest;
 let DashboardService;
 let IncidentService;
+let ChangeService;
 let incidentSeed = 0;
 let incidentTestUser;
+let changeTestUser;
 
 beforeAll(async () => {
   process.env.NODE_ENV = "test";
@@ -28,7 +32,7 @@ beforeAll(async () => {
   process.env.JWT_ACCESS_EXPIRES_IN = "1h";
   process.env.CLIENT_URL = "http://localhost:5173";
 
-  const createApp = require("../../../server/src/app.js");
+  createApp = require("../../../server/src/app.js");
   const mongoose = require("mongoose");
   const { connectTestDatabase } = require("../../../server/tests/helpers/mongo.js");
   User = require("../../../server/src/models/User.js");
@@ -36,13 +40,10 @@ beforeAll(async () => {
   ChangeRequest = require("../../../server/src/models/ChangeRequest.js");
   DashboardService = require("../../../server/src/services/dashboardService.js");
   IncidentService = require("../../../server/src/services/incidentService.js");
+  ChangeService = require("../../../server/src/services/changeService.js");
   await connectTestDatabase();
   await Promise.all([User.init(), Incident.init(), ChangeRequest.init()]);
 
-  app = createApp();
-  server = app.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  apiClient.defaults.baseURL = `http://127.0.0.1:${server.address().port}/api/v1`;
   globalThis.testMongoose = mongoose;
 }, 120000);
 
@@ -51,6 +52,11 @@ beforeEach(async () => {
     Object.values(globalThis.testMongoose.connection.collections)
       .map((collection) => collection.deleteMany({})),
   );
+  if (server) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  app = createApp();
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  apiClient.defaults.baseURL = `http://127.0.0.1:${server.address().port}/api/v1`;
   window.sessionStorage.clear();
 });
 
@@ -168,6 +174,32 @@ describe("frontend authentication against the Express API", () => {
       reportedBy: reporter._id,
       ...details,
     });
+  }
+
+  async function makeChange(requesterId, details = {}) {
+    incidentSeed += 1;
+    return ChangeRequest.create({
+      reference: `CHG-CLIENT-${Date.now()}-${incidentSeed}`,
+      title: "Integration change request",
+      description: "A change request for client integration coverage.",
+      reason: "Validate the change workflow using the actual API.",
+      riskAssessment: "A short service interruption may occur.",
+      implementationPlan: "Apply the change and validate service health.",
+      rollbackPlan: "Restore the prior configuration if checks fail.",
+      plannedImplementationDate: new Date("2027-01-15T10:00:00.000Z"),
+      requestedBy: requesterId,
+      status: "Submitted",
+      ...details,
+    });
+  }
+
+  function setAuthUser(user) {
+    const jwt = require("jsonwebtoken");
+    window.sessionStorage.setItem(TOKEN_KEY, jwt.sign(
+      { sub: user._id.toString() },
+      process.env.JWT_ACCESS_SECRET,
+      { expiresIn: "1h" },
+    ));
   }
 
   describe("incident management against the Express API", () => {
@@ -386,6 +418,194 @@ describe("frontend authentication against the Express API", () => {
       } finally {
         IncidentService.listIncidents = originalListIncidents;
       }
+    });
+  });
+
+  describe("change management against the Express API", () => {
+    beforeEach(async () => {
+      changeTestUser = await User.create({
+        name: "Change Requester",
+        email: "change-integration@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Developer",
+      });
+      setAuthUser(changeTestUser);
+    });
+
+    it("creates a complete change request through the submission form", async () => {
+      renderApp("/changes");
+      const actor = userEvent.setup();
+      await actor.click(await screen.findByRole("button", { name: "Submit change" }));
+      await actor.type(screen.getByLabelText("Title"), "Rotate platform certificate");
+      await actor.type(screen.getByLabelText("Description"), "Replace the certificate during the maintenance window.");
+      await actor.type(screen.getByLabelText("Reason for change"), "The current certificate expires soon.");
+      await actor.type(screen.getByLabelText("Risk assessment"), "Authentication may briefly be unavailable.");
+      await actor.type(screen.getByLabelText("Implementation plan"), "Install the replacement and verify login.");
+      await actor.type(screen.getByLabelText("Rollback plan"), "Restore the previous certificate if validation fails.");
+      await actor.type(screen.getByLabelText("Planned implementation date"), "2027-01-15T10:00");
+      await actor.click(screen.getByRole("button", { name: "Submit change request" }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent("Change request submitted successfully");
+      expect(await screen.findByRole("link", { name: /Rotate platform certificate/ })).toBeInTheDocument();
+      const created = await ChangeRequest.findOne({ title: "Rotate platform certificate" });
+      expect(created).toMatchObject({
+        requestedBy: changeTestUser._id,
+        status: "Submitted",
+        riskAssessment: "Authentication may briefly be unavailable.",
+        implementationPlan: "Install the replacement and verify login.",
+        rollbackPlan: "Restore the previous certificate if validation fails.",
+      });
+      expect(created.plannedImplementationDate.toISOString())
+        .toBe(new Date("2027-01-15T10:00").toISOString());
+    }, 15000);
+
+    it("lists, filters by backend status, paginates, and opens request details", async () => {
+      const manager = await User.create({
+        name: "Change Manager",
+        email: "change-manager@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Manager",
+      });
+      setAuthUser(manager);
+      await ChangeRequest.create(Array.from({ length: 21 }, (_, index) => {
+        incidentSeed += 1;
+        return {
+          reference: `CHG-CLIENT-LIST-${Date.now()}-${incidentSeed}`,
+          title: `Change request ${index + 1}`,
+          description: "A paginated change request record.",
+          reason: "Verify filtering and pagination in the list.",
+          riskAssessment: "No production operation is performed in this test.",
+          implementationPlan: "Store a database test fixture.",
+          rollbackPlan: "The test fixture is deleted before the next test.",
+          plannedImplementationDate: new Date("2027-01-15T10:00:00.000Z"),
+          requestedBy: changeTestUser._id,
+          status: index === 0 ? "Approved" : "Submitted",
+        };
+      }));
+      renderApp("/changes");
+
+      expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+      expect(screen.getAllByRole("link").filter((link) => /Change request \d+/.test(link.textContent))).toHaveLength(20);
+      const actor = userEvent.setup();
+      await actor.selectOptions(screen.getByLabelText("Filter by status"), "Approved");
+      expect(await screen.findByText("1 total")).toBeInTheDocument();
+      const detailLink = screen.getByRole("link", { name: /Change request 1/ });
+      await actor.click(detailLink);
+      expect(await screen.findByRole("heading", { name: "Request details" })).toBeInTheDocument();
+      expect(screen.getByText("Verify filtering and pagination in the list.")).toBeInTheDocument();
+      expect(screen.getByText("No review history yet.")).toBeInTheDocument();
+    });
+
+    it("allows an authorized non-requester to review and approve after starting review", async () => {
+      const reviewer = await User.create({
+        name: "Independent Manager",
+        email: "independent-reviewer@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Manager",
+      });
+      const change = await makeChange(changeTestUser._id);
+      setAuthUser(reviewer);
+      renderApp(`/changes/${change.reference}`);
+      const actor = userEvent.setup();
+
+      expect(await screen.findByText("Risk assessment")).toBeInTheDocument();
+      expect(screen.getByText("A short service interruption may occur.")).toBeInTheDocument();
+      expect(screen.getByText("Apply the change and validate service health.")).toBeInTheDocument();
+      expect(screen.getByText("Restore the prior configuration if checks fail.")).toBeInTheDocument();
+      expect(screen.getByText(/2027/)).toBeInTheDocument();
+
+      await actor.click(screen.getByRole("button", { name: "Start review" }));
+      expect(await screen.findByRole("button", { name: "Approve request" })).toBeInTheDocument();
+      await actor.click(screen.getByRole("button", { name: "Approve request" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Change request approved");
+
+      const saved = await ChangeRequest.findById(change._id);
+      expect(saved.status).toBe("Approved");
+      const history = await fetchChangeHistory(change.reference);
+      expect(history).toHaveLength(2);
+      expect(history[0]).toMatchObject({ status: "Under Review", reviewer: reviewer._id.toString() });
+      expect(history[1]).toMatchObject({ status: "Approved", reviewer: reviewer._id.toString() });
+      expect(await fetchChanges({ status: "Approved" })).toMatchObject({ pagination: { total: 1 } });
+    });
+
+    it("hides reviewer actions from Developers and blocks unauthorized and self-approval", async () => {
+      const ownRequest = await makeChange(changeTestUser._id);
+      renderApp(`/changes/${ownRequest.reference}`);
+      expect(await screen.findByRole("heading", { name: "Request details" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Start review" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Approve request" })).not.toBeInTheDocument();
+      await expect(reviewChange(ownRequest.reference, { status: "Under Review" }))
+        .rejects.toMatchObject({ response: { status: 403 } });
+
+      await User.updateOne({ _id: changeTestUser._id }, { role: "Manager" });
+      cleanup();
+      setAuthUser(changeTestUser);
+      renderApp(`/changes/${ownRequest.reference}`);
+      expect(await screen.findByText(/cannot review or approve your own change/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Start review" })).not.toBeInTheDocument();
+      await expect(reviewChange(ownRequest.reference, { status: "Under Review" }))
+        .rejects.toMatchObject({ response: { status: 403 } });
+    });
+
+    it("requires a rejection reason and records rejection history", async () => {
+      const reviewer = await User.create({
+        name: "Rejection Manager",
+        email: "rejection-reviewer@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Manager",
+      });
+      const change = await makeChange(changeTestUser._id, { status: "Under Review" });
+      setAuthUser(reviewer);
+      renderApp(`/changes/${change.reference}`);
+      const actor = userEvent.setup();
+      expect(await screen.findByRole("button", { name: "Reject request" })).toBeDisabled();
+      await expect(reviewChange(change.reference, { status: "Rejected" }))
+        .rejects.toMatchObject({ response: { status: 400 } });
+      await actor.type(screen.getByLabelText("Rejection reason (required to reject)"), "Risk controls need more detail.");
+      await actor.click(screen.getByRole("button", { name: "Reject request" }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent("Change request rejected");
+      expect(screen.getAllByText("Risk controls need more detail.")).toHaveLength(2);
+      const history = await fetchChangeHistory(change.reference);
+      expect(history).toHaveLength(1);
+      expect(history[0]).toMatchObject({
+        status: "Rejected",
+        comments: "Risk controls need more detail.",
+        reviewer: reviewer._id.toString(),
+      });
+    });
+
+    it("shows a retryable list error and recovers on retry", async () => {
+      renderApp("/changes");
+      expect(await screen.findByRole("heading", { name: "No change requests found" })).toBeInTheDocument();
+      cleanup();
+      const change = await makeChange(changeTestUser._id);
+      const originalListChanges = ChangeService.listChanges;
+      let shouldFail = true;
+      ChangeService.listChanges = async (...args) => {
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error("Test-only change service failure");
+        }
+        return originalListChanges(...args);
+      };
+      try {
+        renderApp("/changes");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Internal server error");
+        await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByRole("link", { name: /Integration change request/ })).toBeInTheDocument();
+      } finally {
+        ChangeService.listChanges = originalListChanges;
+      }
+      expect((await createChange({
+        title: "Second submitted change",
+        description: "Test direct change creation wrapper.",
+        reason: "Verify the client API wrapper.",
+        riskAssessment: "No operational change is initiated.",
+        implementationPlan: "Create a database record.",
+        rollbackPlan: "Delete the test database record.",
+        plannedImplementationDate: "2027-01-15T10:00:00.000Z",
+      })).status).toBe("Submitted");
     });
   });
 

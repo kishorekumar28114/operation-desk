@@ -72,6 +72,18 @@ export default function AppLayout() {
                   <Icon size={17} aria-hidden="true" />
                   <span>{item.label}</span>
                 </NavLink>
+              ) : item.label === "Change requests" ? (
+                <NavLink
+                  to="/changes"
+                  className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm ${
+                    isActive ? "bg-white/10 font-medium text-white" : "text-slate-300"
+                  }`}
+                  key={item.label}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{item.label}</span>
+                </NavLink>
               ) : (
                 <div
                   aria-disabled="true"

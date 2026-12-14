@@ -5,9 +5,9 @@ Repositories: kishorekumar28114/operation-desk
 
 ## Tasks
 
-- [ ] Building change request list and submission
-- [ ] Implementing change details and review workflow
-- [ ] Verifying change workflows and regression tests
+- [x] Building change request list and submission
+- [x] Implementing change details and review workflow
+- [x] Verifying change workflows and regression tests
 
 ---
 
