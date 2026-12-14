@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { createRequire } from "node:module";
@@ -10,6 +10,8 @@ import { registerAccount } from "../api/auth.js";
 import { fetchDashboardSummary } from "../api/dashboard.js";
 import { fetchIncidentComments, fetchIncidents } from "../api/incidents.js";
 import { createChange, fetchChangeHistory, fetchChanges, reviewChange } from "../api/changes.js";
+import { changeUserRole, fetchUser, fetchUsers, updateUserProfile } from "../api/users.js";
+import { fetchAuditLogs } from "../api/auditLogs.js";
 
 const require = createRequire(import.meta.url);
 let app;
@@ -18,9 +20,12 @@ let createApp;
 let User;
 let Incident;
 let ChangeRequest;
+let AuditLog;
 let DashboardService;
 let IncidentService;
 let ChangeService;
+let UserService;
+let AuditQueryService;
 let incidentSeed = 0;
 let incidentTestUser;
 let changeTestUser;
@@ -38,11 +43,14 @@ beforeAll(async () => {
   User = require("../../../server/src/models/User.js");
   Incident = require("../../../server/src/models/Incident.js");
   ChangeRequest = require("../../../server/src/models/ChangeRequest.js");
+  AuditLog = require("../../../server/src/models/AuditLog.js");
   DashboardService = require("../../../server/src/services/dashboardService.js");
   IncidentService = require("../../../server/src/services/incidentService.js");
   ChangeService = require("../../../server/src/services/changeService.js");
+  UserService = require("../../../server/src/services/userService.js");
+  AuditQueryService = require("../../../server/src/services/auditQueryService.js");
   await connectTestDatabase();
-  await Promise.all([User.init(), Incident.init(), ChangeRequest.init()]);
+  await Promise.all([User.init(), Incident.init(), ChangeRequest.init(), AuditLog.init()]);
 
   globalThis.testMongoose = mongoose;
 }, 120000);
@@ -703,5 +711,270 @@ describe("frontend authentication against the Express API", () => {
 
     for (const label of shown) await waitFor(() => expect(screen.getByText(label)).toBeInTheDocument());
     for (const label of hidden) expect(screen.queryByText(label)).not.toBeInTheDocument();
+  });
+
+  describe("user management integration with the authorized backend API", () => {
+    it("shows loading state, lists paginated users, and filters current page by search and role", async () => {
+      const admin = await User.create({
+        name: "Directory Admin",
+        email: "directory-admin@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Admin",
+      });
+      await User.create(Array.from({ length: 21 }, (_, index) => ({
+        name: index === 0 ? "Alpha Manager" : `Directory Member ${index + 1}`,
+        email: `member-${index + 1}@example.com`,
+        passwordHash: "integration-test-hash",
+        role: index === 0 ? "Manager" : "Developer",
+      })));
+      setAuthUser(admin);
+
+      const originalListUsers = UserService.listUsers;
+      let releaseUsers;
+      UserService.listUsers = (...args) => new Promise((resolve, reject) => {
+        releaseUsers = () => originalListUsers(...args).then(resolve, reject);
+      });
+      try {
+        renderApp("/users");
+        expect(await screen.findByLabelText("Loading users")).toBeInTheDocument();
+        await waitFor(() => expect(releaseUsers).toEqual(expect.any(Function)));
+        releaseUsers();
+      } finally {
+        UserService.listUsers = originalListUsers;
+      }
+      expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+      expect(screen.getByText("22 total")).toBeInTheDocument();
+
+      const actor = userEvent.setup();
+      await actor.selectOptions(screen.getByLabelText("Filter by role"), "Manager");
+      expect(screen.getByRole("link", { name: /Alpha Manager/ })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Directory Admin/ })).not.toBeInTheDocument();
+
+      await actor.selectOptions(screen.getByLabelText("Filter by role"), "");
+      await actor.type(screen.getByLabelText("Search users"), "nonexistent-user-query");
+      expect(screen.getByRole("heading", { name: "No matching users on this page" })).toBeInTheDocument();
+      await actor.click(screen.getByRole("button", { name: "Clear filters" }));
+      expect(screen.getByRole("link", { name: /Alpha Manager/ })).toBeInTheDocument();
+
+      await actor.click(screen.getByRole("button", { name: "Next" }));
+      expect(await screen.findByText("Page 2 of 2")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Directory Admin/ })).toBeInTheDocument();
+    });
+
+    it("supports Admin role updates, prevents self-role changes, and updates own profile", async () => {
+      const admin = await User.create({
+        name: "Role Admin",
+        email: "role-admin@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Admin",
+      });
+      const target = await User.create({
+        name: "Target Developer",
+        email: "target-dev@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Developer",
+      });
+      setAuthUser(admin);
+
+      renderApp("/users");
+      const actor = userEvent.setup();
+      const targetLink = await screen.findByRole("link", { name: /Target Developer/ });
+      await actor.click(targetLink);
+
+      expect(await screen.findByRole("heading", { name: "Target Developer" })).toBeInTheDocument();
+      await actor.selectOptions(screen.getByLabelText("Assigned role"), "Manager");
+      await actor.click(screen.getByRole("button", { name: "Update role" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Role updated to Manager.");
+
+      const savedTarget = await User.findById(target._id);
+      expect(savedTarget.role).toBe("Manager");
+
+      cleanup();
+      renderApp(`/users/${admin._id}`);
+      expect(await screen.findByText("Administrators cannot change their own role.")).toBeInTheDocument();
+
+      const nameInput = screen.getByLabelText("Full name");
+      await actor.clear(nameInput);
+      await actor.type(nameInput, "Updated Role Admin");
+      await actor.click(screen.getByRole("button", { name: "Save profile" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Profile updated.");
+      expect(await fetchUser(admin._id.toString())).toMatchObject({ name: "Updated Role Admin" });
+    });
+
+    it("denies Developers at the user directory API and recovers from directory API failures", async () => {
+      const developer = await User.create({
+        name: "Restricted Developer",
+        email: "restricted-dev@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Developer",
+      });
+      setAuthUser(developer);
+
+      renderApp("/users");
+      expect(await screen.findByRole("heading", { name: "User directory restricted" })).toBeInTheDocument();
+      await expect(fetchUsers()).rejects.toMatchObject({ response: { status: 403 } });
+      await expect(changeUserRole(developer._id.toString(), "Admin")).rejects.toMatchObject({
+        response: { status: 403 },
+      });
+      expect((await updateUserProfile(developer._id.toString(), { name: "Self Updated Dev" })).name).toBe("Self Updated Dev");
+
+      const manager = await User.create({
+        name: "Retry Manager",
+        email: "retry-manager@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Manager",
+      });
+      cleanup();
+      setAuthUser(manager);
+
+      const originalListUsers = UserService.listUsers;
+      let shouldFail = true;
+      UserService.listUsers = async (...args) => {
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error("Test-only user directory failure");
+        }
+        return originalListUsers(...args);
+      };
+      try {
+        renderApp("/users");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Internal server error");
+        await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByRole("link", { name: /Retry Manager/ })).toBeInTheDocument();
+      } finally {
+        UserService.listUsers = originalListUsers;
+      }
+    });
+  });
+
+  describe("audit log integration with the authorized backend API", () => {
+    it("shows loading state, lists paginated audit logs, and displays read-only metadata details", async () => {
+      const admin = await User.create({
+        name: "Audit Admin",
+        email: "audit-admin@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Admin",
+      });
+      await AuditLog.create(Array.from({ length: 21 }, (_, index) => ({
+        actor: admin._id,
+        action: index === 0 ? "USER_ROLE_CHANGED" : "INCIDENT_CREATED",
+        entityType: index === 0 ? "User" : "Incident",
+        entityId: admin._id,
+        details: { sequence: index + 1, note: `Audit metadata ${index + 1}` },
+      })));
+      setAuthUser(admin);
+
+      const originalListAuditLogs = AuditQueryService.listAuditLogs;
+      let releaseAuditLogs;
+      AuditQueryService.listAuditLogs = (...args) => new Promise((resolve, reject) => {
+        releaseAuditLogs = () => originalListAuditLogs(...args).then(resolve, reject);
+      });
+      try {
+        renderApp("/audit-logs");
+        expect(await screen.findByLabelText("Loading audit logs")).toBeInTheDocument();
+        await waitFor(() => expect(releaseAuditLogs).toEqual(expect.any(Function)));
+        releaseAuditLogs();
+      } finally {
+        AuditQueryService.listAuditLogs = originalListAuditLogs;
+      }
+      expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+      expect(screen.getByText("21 total")).toBeInTheDocument();
+
+      const actor = userEvent.setup();
+      const viewButtons = screen.getAllByRole("button", { name: "View details" });
+      await actor.click(viewButtons[0]);
+      expect(screen.getByText("Metadata")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /edit/i })).not.toBeInTheDocument();
+
+      await actor.click(screen.getByRole("button", { name: "Next" }));
+      expect(await screen.findByText("Page 2 of 2")).toBeInTheDocument();
+    });
+
+    it("filters audit logs by action, entity type, and renders empty state when no logs match", async () => {
+      const admin = await User.create({
+        name: "Filter Admin",
+        email: "filter-admin@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Admin",
+      });
+      await AuditLog.create([
+        {
+          actor: admin._id,
+          action: "INCIDENT_CREATED",
+          entityType: "Incident",
+          details: { reference: "INC-AUDIT-1" },
+        },
+        {
+          actor: admin._id,
+          action: "CHANGE_APPROVED",
+          entityType: "ChangeRequest",
+          details: { status: "Approved" },
+        },
+      ]);
+      setAuthUser(admin);
+
+      renderApp("/audit-logs");
+      expect(await screen.findByText("2 total")).toBeInTheDocument();
+
+      const actor = userEvent.setup();
+      await actor.selectOptions(screen.getByLabelText("Filter by action"), "CHANGE_APPROVED");
+      expect(await screen.findByText("1 total")).toBeInTheDocument();
+      const resultsRegion = screen.getByRole("region", { name: "Audit log results" });
+      expect(within(resultsRegion).getByText("ChangeRequest")).toBeInTheDocument();
+
+      await actor.selectOptions(screen.getByLabelText("Filter by entity type"), "User");
+      expect(await screen.findByRole("heading", { name: "No audit logs found" })).toBeInTheDocument();
+    });
+
+    it("restricts audit logs to Admin, handles API errors, and supports retry", async () => {
+      const manager = await User.create({
+        name: "Audit Manager",
+        email: "audit-manager@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Manager",
+      });
+      setAuthUser(manager);
+
+      renderApp("/audit-logs");
+      expect(await screen.findByRole("heading", { name: "Audit logs restricted" })).toBeInTheDocument();
+      await expect(fetchAuditLogs()).rejects.toMatchObject({ response: { status: 403 } });
+
+      const admin = await User.create({
+        name: "Audit Retry Admin",
+        email: "audit-retry-admin@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Admin",
+      });
+      await AuditLog.create({
+        actor: admin._id,
+        action: "USER_REGISTERED",
+        entityType: "User",
+        entityId: admin._id,
+        details: { role: "Admin" },
+      });
+      cleanup();
+      setAuthUser(admin);
+
+      const originalListAuditLogs = AuditQueryService.listAuditLogs;
+      let shouldFail = true;
+      AuditQueryService.listAuditLogs = async (...args) => {
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error("Test-only audit log failure");
+        }
+        return originalListAuditLogs(...args);
+      };
+      try {
+        renderApp("/audit-logs");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Internal server error");
+        await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByText("1 total")).toBeInTheDocument();
+        const resultsRegion = screen.getByRole("region", { name: "Audit log results" });
+        expect(within(resultsRegion).getByText("USER_REGISTERED")).toBeInTheDocument();
+      } finally {
+        AuditQueryService.listAuditLogs = originalListAuditLogs;
+      }
+    });
   });
 });

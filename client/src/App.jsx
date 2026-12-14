@@ -8,6 +8,9 @@ import IncidentsPage from "./pages/IncidentsPage.jsx";
 import IncidentDetailPage from "./pages/IncidentDetailPage.jsx";
 import ChangesPage from "./pages/ChangesPage.jsx";
 import ChangeDetailPage from "./pages/ChangeDetailPage.jsx";
+import UsersPage from "./pages/UsersPage.jsx";
+import UserDetailPage from "./pages/UserDetailPage.jsx";
+import AuditLogsPage from "./pages/AuditLogsPage.jsx";
 import ProtectedRoute from "./routes/ProtectedRoute.jsx";
 import PublicOnlyRoute from "./routes/PublicOnlyRoute.jsx";
 
@@ -26,6 +29,9 @@ export default function App() {
             <Route path="/incidents/:incidentId" element={<IncidentDetailPage />} />
             <Route path="/changes" element={<ChangesPage />} />
             <Route path="/changes/:changeId" element={<ChangeDetailPage />} />
+            <Route path="/users" element={<UsersPage />} />
+            <Route path="/users/:userId" element={<UserDetailPage />} />
+            <Route path="/audit-logs" element={<AuditLogsPage />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

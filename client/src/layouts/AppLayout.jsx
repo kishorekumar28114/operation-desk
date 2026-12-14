@@ -4,11 +4,11 @@ import { Link, NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 
 const navigation = [
-  { label: "Overview", icon: LayoutDashboard, roles: ["Admin", "Manager"] },
-  { label: "Incidents", icon: ClipboardList, roles: ["Admin", "Manager", "Developer"] },
-  { label: "Change requests", icon: FileClock, roles: ["Admin", "Manager", "Developer"] },
-  { label: "Users", icon: Users, roles: ["Admin", "Manager"] },
-  { label: "Audit logs", icon: FileClock, roles: ["Admin"] },
+  { label: "Overview", to: "/", icon: LayoutDashboard, roles: ["Admin", "Manager"] },
+  { label: "Incidents", to: "/incidents", icon: ClipboardList, roles: ["Admin", "Manager", "Developer"] },
+  { label: "Change requests", to: "/changes", icon: FileClock, roles: ["Admin", "Manager", "Developer"] },
+  { label: "Users", to: "/users", icon: Users, roles: ["Admin", "Manager"] },
+  { label: "Audit logs", to: "/audit-logs", icon: FileClock, roles: ["Admin"] },
 ];
 
 export default function AppLayout() {
@@ -48,53 +48,18 @@ export default function AppLayout() {
           {navigation.filter((item) => item.roles.includes(user.role)).map((item) => {
             const Icon = item.icon;
             return (
-              item.label === "Overview" ? (
-                <NavLink
-                  to="/"
-                  className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm ${
-                    isActive ? "bg-white/10 font-medium text-white" : "text-slate-300"
-                  }`}
-                  key={item.label}
-                  onClick={() => setMenuOpen(false)}
-                >
-                  <Icon size={17} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </NavLink>
-              ) : item.label === "Incidents" ? (
-                <NavLink
-                  to="/incidents"
-                  className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm ${
-                    isActive ? "bg-white/10 font-medium text-white" : "text-slate-300"
-                  }`}
-                  key={item.label}
-                  onClick={() => setMenuOpen(false)}
-                >
-                  <Icon size={17} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </NavLink>
-              ) : item.label === "Change requests" ? (
-                <NavLink
-                  to="/changes"
-                  className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm ${
-                    isActive ? "bg-white/10 font-medium text-white" : "text-slate-300"
-                  }`}
-                  key={item.label}
-                  onClick={() => setMenuOpen(false)}
-                >
-                  <Icon size={17} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </NavLink>
-              ) : (
-                <div
-                  aria-disabled="true"
-                  className="flex cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-300"
-                  key={item.label}
-                  title="Available in a later frontend milestone"
-                >
-                  <Icon size={17} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </div>
-              )
+              <NavLink
+                to={item.to}
+                end={item.to === "/"}
+                className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm ${
+                  isActive ? "bg-white/10 font-medium text-white" : "text-slate-300 hover:bg-white/5 hover:text-white"
+                }`}
+                key={item.label}
+                onClick={() => setMenuOpen(false)}
+              >
+                <Icon size={17} aria-hidden="true" />
+                <span>{item.label}</span>
+              </NavLink>
             );
           })}
         </nav>

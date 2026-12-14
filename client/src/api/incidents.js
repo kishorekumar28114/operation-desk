@@ -40,7 +40,4 @@ export async function createIncidentComment(id, body) {
   return response.data.data.comment;
 }
 
-export async function fetchUsers(params = {}) {
-  const response = await apiClient.get("/users", { params });
-  return response.data.data;
-}
+export { fetchUsers } from "./users.js";
