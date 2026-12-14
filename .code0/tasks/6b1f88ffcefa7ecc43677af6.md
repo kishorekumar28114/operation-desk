@@ -5,8 +5,8 @@ Repositories: kishorekumar28114/operation-desk
 
 ## Tasks
 
-- [ ] Creating the role-aware dashboard view
-- [ ] Testing dashboard authorization and API states
+- [x] Creating the role-aware dashboard view
+- [x] Testing dashboard authorization and API states
 
 ---
 

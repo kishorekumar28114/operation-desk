@@ -6,11 +6,20 @@ import { createRequire } from "node:module";
 import App from "../App.jsx";
 import { apiClient } from "../api/client.js";
 import { TOKEN_KEY } from "../api/client.js";
+import { registerAccount } from "../api/auth.js";
+import { fetchDashboardSummary } from "../api/dashboard.js";
+import { fetchIncidentComments, fetchIncidents } from "../api/incidents.js";
 
 const require = createRequire(import.meta.url);
 let app;
 let server;
 let User;
+let Incident;
+let ChangeRequest;
+let DashboardService;
+let IncidentService;
+let incidentSeed = 0;
+let incidentTestUser;
 
 beforeAll(async () => {
   process.env.NODE_ENV = "test";
@@ -23,8 +32,12 @@ beforeAll(async () => {
   const mongoose = require("mongoose");
   const { connectTestDatabase } = require("../../../server/tests/helpers/mongo.js");
   User = require("../../../server/src/models/User.js");
+  Incident = require("../../../server/src/models/Incident.js");
+  ChangeRequest = require("../../../server/src/models/ChangeRequest.js");
+  DashboardService = require("../../../server/src/services/dashboardService.js");
+  IncidentService = require("../../../server/src/services/incidentService.js");
   await connectTestDatabase();
-  await Promise.all([User.init()]);
+  await Promise.all([User.init(), Incident.init(), ChangeRequest.init()]);
 
   app = createApp();
   server = app.listen(0, "127.0.0.1");
@@ -62,17 +75,16 @@ function renderApp(initialEntry = "/login") {
 
 async function registerAndSignIn(user, email = "developer@example.com") {
   const actor = userEvent.setup();
-  renderApp("/register");
-  await actor.type(screen.getByLabelText("Full name"), user.name);
-  await actor.type(screen.getByLabelText("Email address"), email);
-  await actor.type(screen.getByLabelText("Password"), "valid integration password");
-  await actor.click(screen.getByRole("button", { name: "Create account" }));
-
-  expect(await screen.findByRole("status")).toHaveTextContent("Account created");
+  await registerAccount({
+    name: user.name,
+    email,
+    password: "valid integration password",
+  });
+  renderApp("/login");
   await actor.type(screen.getByLabelText("Email address"), email);
   await actor.type(screen.getByLabelText("Password"), "valid integration password");
   await actor.click(screen.getByRole("button", { name: "Sign in" }));
-  expect(await screen.findByRole("heading", { name: "Welcome to OpsDesk" })).toBeInTheDocument();
+  expect(await screen.findByText(`Signed in as ${email}`)).toBeInTheDocument();
   return actor;
 }
 
@@ -86,12 +98,356 @@ describe("frontend authentication against the Express API", () => {
 
     cleanup();
     renderApp("/");
-    expect(await screen.findByRole("heading", { name: "Welcome to OpsDesk" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Dashboard access restricted" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe(token);
 
     await actor.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
     expect(await screen.findByRole("heading", { name: "Sign in to OpsDesk" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  async function setCurrentUserRole(role, email) {
+    await User.updateOne({ email }, { role });
+    cleanup();
+    renderApp("/");
+  }
+
+  async function seedDashboardRecords(email) {
+    const reporter = await User.findOne({ email });
+    await Incident.create([
+      {
+        reference: `INC-${roleSafe(email)}-1`,
+        title: "Production incident",
+        description: "A measured dashboard integration incident.",
+        severity: "Critical",
+        priority: "High",
+        status: "Open",
+        category: "Integration",
+        reportedBy: reporter._id,
+      },
+      {
+        reference: `INC-${roleSafe(email)}-2`,
+        title: "Resolved incident",
+        description: "A resolved dashboard integration incident.",
+        severity: "Low",
+        priority: "Low",
+        status: "Resolved",
+        category: "Integration",
+        reportedBy: reporter._id,
+      },
+    ]);
+    await ChangeRequest.create({
+      reference: `CHG-${roleSafe(email)}-1`,
+      title: "Dashboard test change",
+      description: "A dashboard integration change request.",
+      reason: "Verify the backend dashboard summary.",
+      riskAssessment: "No operational change is performed by this test.",
+      implementationPlan: "Insert a test fixture into the in-memory database.",
+      rollbackPlan: "The test fixture is removed before the next test.",
+      requestedBy: reporter._id,
+      plannedImplementationDate: new Date("2027-01-15T10:00:00.000Z"),
+      status: "Submitted",
+    });
+  }
+
+  function roleSafe(email) {
+    return email.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  }
+
+  async function makeIncident(reporterEmail, details = {}) {
+    const reporter = await User.findOne({ email: reporterEmail });
+    incidentSeed += 1;
+    return Incident.create({
+      reference: `INC-CLIENT-${Date.now()}-${incidentSeed}`,
+      title: "Integration incident",
+      description: "An incident created for client integration coverage.",
+      severity: "Medium",
+      priority: "Medium",
+      status: "Open",
+      category: "Integration",
+      reportedBy: reporter._id,
+      ...details,
+    });
+  }
+
+  describe("incident management against the Express API", () => {
+    beforeEach(async () => {
+      incidentTestUser = await User.create({
+        name: "Incident Integration User",
+        email: "incident-integration@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Developer",
+      });
+      const jwt = require("jsonwebtoken");
+      window.sessionStorage.setItem(TOKEN_KEY, jwt.sign(
+        { sub: incidentTestUser._id.toString() },
+        process.env.JWT_ACCESS_SECRET,
+        { expiresIn: "1h" },
+      ));
+    });
+
+    it("lists visible incidents and applies server-side search and filters", async () => {
+      const email = incidentTestUser.email;
+      await User.updateOne({ _id: incidentTestUser._id }, { role: "Manager" });
+      await makeIncident(email, {
+        title: "Database outage",
+        description: "Primary database is unavailable.",
+        severity: "Critical",
+        status: "Open",
+      });
+      await makeIncident(email, {
+        title: "Routine service alert",
+        description: "A non-urgent service notice.",
+        severity: "Low",
+        status: "Resolved",
+      });
+      renderApp("/incidents");
+
+      expect(await screen.findByRole("link", { name: /Database outage/ })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Routine service alert/ })).toBeInTheDocument();
+
+      const actor = userEvent.setup();
+      await actor.type(screen.getByRole("textbox", { name: "Search incidents" }), "database");
+      await actor.selectOptions(screen.getByRole("combobox", { name: "All statuses" }), "Open");
+      await actor.selectOptions(screen.getByRole("combobox", { name: "All severities" }), "Critical");
+      await actor.click(screen.getByRole("button", { name: "Apply" }));
+
+      expect(await screen.findByRole("link", { name: /Database outage/ })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Routine service alert/ })).not.toBeInTheDocument();
+      expect(await Incident.countDocuments({ reportedBy: await User.findOne({ email }).then((user) => user._id) })).toBe(2);
+    });
+
+    it("paginates through the backend page metadata", async () => {
+      const email = incidentTestUser.email;
+      await User.updateOne({ _id: incidentTestUser._id }, { role: "Manager" });
+      const reporter = await User.findOne({ email });
+      await Incident.create(Array.from({ length: 21 }, (_, index) => {
+        incidentSeed += 1;
+        return {
+          reference: `INC-CLIENT-PAGE-${Date.now()}-${incidentSeed}`,
+          title: `Paged incident ${index + 1}`,
+          description: "Pagination integration record.",
+          severity: "Low",
+          priority: "Low",
+          status: "Open",
+          category: "Integration",
+          reportedBy: reporter._id,
+        };
+      }));
+      renderApp("/incidents");
+
+      expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+      expect(screen.getAllByRole("link").filter((link) => /Paged incident/.test(link.textContent))).toHaveLength(20);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Next" }));
+      expect(await screen.findByText("Page 2 of 2")).toBeInTheDocument();
+      expect(screen.getAllByRole("link").filter((link) => /Paged incident/.test(link.textContent))).toHaveLength(1);
+    });
+
+    it("creates an incident using the backend and reports success", async () => {
+      const email = incidentTestUser.email;
+      const actor = userEvent.setup();
+      renderApp("/incidents");
+      await actor.click(await screen.findByRole("button", { name: "Report incident" }));
+      await actor.type(screen.getByLabelText("Title"), "New client incident");
+      await actor.type(screen.getByLabelText("Description"), "A newly reported integration incident.");
+      await actor.type(screen.getByLabelText("Category"), "Platform");
+      await actor.selectOptions(screen.getByLabelText("severity"), "High");
+      await actor.selectOptions(screen.getByLabelText("priority"), "Critical");
+      await actor.click(screen.getByRole("button", { name: "Create incident" }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent("Incident created successfully");
+      expect(await screen.findByRole("link", { name: /New client incident/ })).toBeInTheDocument();
+      const created = await Incident.findOne({ title: "New client incident" });
+      expect(created).toMatchObject({
+        severity: "High",
+        priority: "Critical",
+        category: "Platform",
+        status: "Open",
+      });
+      expect(created.reportedBy.toString()).toBe((await User.findOne({ email }))._id.toString());
+    });
+
+    it("rejects unauthenticated incident access and disallows Developer assignment", async () => {
+      const email = incidentTestUser.email;
+      const incident = await makeIncident(email);
+      await expect(
+        (await import("../api/incidents.js")).assignIncident(incident.reference, incidentTestUser._id.toString()),
+      ).rejects.toMatchObject({ response: { status: 403 } });
+
+      window.sessionStorage.clear();
+      await expect(fetchIncidents()).rejects.toMatchObject({ response: { status: 401 } });
+    });
+
+    it("hides assignment controls from Developers and denies incidents they cannot access", async () => {
+      const visibleIncident = await makeIncident(incidentTestUser.email);
+      renderApp(`/incidents/${visibleIncident.reference}`);
+      expect(await screen.findByRole("heading", { name: "Incident details" })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Assignment" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Assign incident" })).not.toBeInTheDocument();
+
+      cleanup();
+      const otherDeveloper = await User.create({
+        name: "Other Developer",
+        email: "other-incident-developer@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Developer",
+      });
+      const privateIncident = await makeIncident(otherDeveloper.email);
+      renderApp(`/incidents/${privateIncident.reference}`);
+      expect(await screen.findByRole("heading", { name: "Incident unavailable" })).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("Incident not found");
+    });
+
+    it("assigns incidents, follows valid transitions, records resolution and comments, and rejects invalid transitions", async () => {
+      const managerEmail = incidentTestUser.email;
+      await User.updateOne({ _id: incidentTestUser._id }, { role: "Manager" });
+      const assignee = await User.create({
+        name: "Workflow Developer",
+        email: "workflow-developer@example.com",
+        passwordHash: "integration-test-hash",
+        role: "Developer",
+      });
+      const incident = await makeIncident(managerEmail);
+      renderApp(`/incidents/${incident.reference}`);
+      const actor = userEvent.setup();
+
+      expect(await screen.findByRole("heading", { name: "Assignment" })).toBeInTheDocument();
+      expect(await screen.findByRole("option", { name: /Workflow Developer/ })).toBeInTheDocument();
+      await actor.selectOptions(screen.getByLabelText("Assign to Developer"), assignee._id.toString());
+      await actor.click(screen.getByRole("button", { name: "Assign incident" }));
+      expect(await screen.findByRole("button", { name: "Move to In Progress" })).toBeInTheDocument();
+
+      const { updateIncidentStatus } = await import("../api/incidents.js");
+      await expect(updateIncidentStatus(incident.reference, { status: "Closed" }))
+        .rejects.toMatchObject({ response: { status: 409 } });
+      await actor.click(screen.getByRole("button", { name: "Move to In Progress" }));
+      expect(await screen.findByRole("button", { name: "Move to Resolved" })).toBeInTheDocument();
+      await expect(updateIncidentStatus(incident.reference, { status: "Resolved" }))
+        .rejects.toMatchObject({ response: { status: 400 } });
+      await actor.type(screen.getByLabelText("Resolution details"), "Service restored and monitored.");
+      await actor.click(screen.getByRole("button", { name: "Move to Resolved" }));
+      expect(await screen.findByText("Service restored and monitored.")).toBeInTheDocument();
+
+      expect(await screen.findByRole("button", { name: "Move to Closed" })).toBeInTheDocument();
+      expect(await updateIncidentStatus(incident.reference, { status: "Closed" })).toMatchObject({ status: "Closed" });
+      await expect(updateIncidentStatus(incident.reference, { status: "Assigned" }))
+        .rejects.toMatchObject({ response: { status: 409 } });
+    });
+
+    it("creates and displays an incident comment", async () => {
+      const incident = await makeIncident(incidentTestUser.email);
+      renderApp(`/incidents/${incident.reference}`);
+      const actor = userEvent.setup();
+      await screen.findByRole("heading", { name: "Comments" });
+      await actor.type(screen.getByLabelText("Add a comment"), "Monitoring remains stable.");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Add comment" })).toBeEnabled());
+      await actor.click(screen.getByRole("button", { name: "Add comment" }));
+
+      expect(await screen.findByText("Monitoring remains stable.")).toBeInTheDocument();
+      expect(await screen.findByText("Incident Integration User")).toBeInTheDocument();
+      expect((await fetchIncidentComments(incident.reference)).map((comment) => comment.body))
+        .toContain("Monitoring remains stable.");
+    });
+
+    it("preserves resolution details when the resolve request fails", async () => {
+      await User.updateOne({ _id: incidentTestUser._id }, { role: "Manager" });
+      const incident = await makeIncident(incidentTestUser.email, { status: "In Progress" });
+      renderApp(`/incidents/${incident.reference}`);
+      const actor = userEvent.setup();
+      const resolution = "Restarted primary and verified writes.";
+      await actor.type(await screen.findByLabelText("Resolution details"), resolution);
+
+      const originalUpdateStatus = IncidentService.updateIncidentStatus;
+      IncidentService.updateIncidentStatus = async () => { throw new Error("Test-only status update failure"); };
+      try {
+        await actor.click(screen.getByRole("button", { name: "Move to Resolved" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("Internal server error");
+        expect(screen.getByLabelText("Resolution details")).toHaveValue(resolution);
+      } finally {
+        IncidentService.updateIncidentStatus = originalUpdateStatus;
+      }
+
+      await actor.click(screen.getByRole("button", { name: "Move to Resolved" }));
+      expect(await screen.findByText(resolution)).toBeInTheDocument();
+    });
+
+    it("shows empty and retryable API failure states", async () => {
+      await User.updateOne({ _id: incidentTestUser._id }, { role: "Manager" });
+      renderApp("/incidents");
+      expect(await screen.findByRole("heading", { name: "No incidents found" })).toBeInTheDocument();
+
+      cleanup();
+      const originalListIncidents = IncidentService.listIncidents;
+      IncidentService.listIncidents = async () => { throw new Error("Test-only incident service failure"); };
+      try {
+        renderApp("/incidents");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Internal server error");
+        expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      } finally {
+        IncidentService.listIncidents = originalListIncidents;
+      }
+    });
+  });
+
+  describe("dashboard integration with the authorized backend API", () => {
+    it.each(["Admin", "Manager"])("%s loads actual backend summary statistics", async (role) => {
+      const email = `${role.toLowerCase()}-dashboard@example.com`;
+      await registerAndSignIn({ name: `${role} Dashboard User` }, email);
+      await User.updateOne({ email }, { role });
+      await seedDashboardRecords(email);
+      cleanup();
+      renderApp("/");
+
+      expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+      expect(await screen.findByText("Total incidents")).toBeInTheDocument();
+      expect(screen.getByText("2", { selector: "p.text-3xl" })).toBeInTheDocument();
+      expect(screen.getByText("Critical severity")).toBeInTheDocument();
+      expect(screen.getByText("Incidents by severity")).toBeInTheDocument();
+      expect(screen.getByText("Incidents by status")).toBeInTheDocument();
+      expect(screen.getByText("Change requests by status")).toBeInTheDocument();
+      expect(screen.getByText("Pending changes")).toBeInTheDocument();
+    });
+
+    it("denies Developers at the dashboard endpoint and shows the restricted view", async () => {
+      const email = "developer-dashboard@example.com";
+      await registerAndSignIn({ name: "Developer Dashboard User" }, email);
+      await expect(fetchDashboardSummary()).rejects.toMatchObject({
+        response: { status: 403 },
+      });
+      expect(screen.getByRole("heading", { name: "Dashboard access restricted" })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
+    });
+
+    it("renders explicit empty states for the backend's zero-count response", async () => {
+      const email = "admin-empty-dashboard@example.com";
+      await registerAndSignIn({ name: "Empty Dashboard Admin" }, email);
+      await setCurrentUserRole("Admin", email);
+
+      expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+      expect(screen.getByText("Total incidents").parentElement.querySelector("p.text-3xl")).toHaveTextContent("0");
+      const changeRequestLabel = screen.getAllByText("Change requests").find((element) => element.tagName === "P");
+      expect(changeRequestLabel.parentElement.querySelector("p.text-3xl")).toHaveTextContent("0");
+      expect(screen.getAllByText("Nothing to chart yet")).toHaveLength(3);
+    });
+
+    it("shows a retryable error when the dashboard API cannot be reached", async () => {
+      const email = "manager-error-dashboard@example.com";
+      await registerAndSignIn({ name: "Error Dashboard Manager" }, email);
+      await User.updateOne({ email }, { role: "Manager" });
+      cleanup();
+      const originalGetSummary = DashboardService.getSummary;
+      DashboardService.getSummary = async () => {
+        throw new Error("Test-only dashboard service failure");
+      };
+      try {
+        renderApp("/");
+        expect(await screen.findByRole("heading", { name: "Dashboard unavailable" })).toBeInTheDocument();
+        expect(screen.getByRole("alert")).toHaveTextContent("Internal server error");
+        expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      } finally {
+        DashboardService.getSummary = originalGetSummary;
+      }
+    }, 15000);
   });
 
   it("shows backend login errors and does not create an authenticated session", async () => {
